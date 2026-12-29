@@ -74,9 +74,23 @@ jobs:
       - name: Trigger Dokploy redeploy
         env:
           WEBHOOK: ${{ secrets.DOKPLOY_WEBHOOK_NEXTMOE_PORTAL }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          TITLE: ${{ github.event.head_commit.message || github.sha }}
         run: |
+          set -uo pipefail
           if [ -z "$WEBHOOK" ]; then
-            echo "DOKPLOY_WEBHOOK_NEXTMOE_PORTAL not set — image pushed to GHCR, skipping redeploy trigger."
+            echo "::warning::DOKPLOY_WEBHOOK_NEXTMOE_PORTAL is not set: the image is pushed, but production keeps the old one until someone deploys it in Dokploy."
             exit 0
           fi
-          curl -fsS -X POST "$WEBHOOK"
+          # Dokploy matches the request against its branch as if it were a GitHub push event. A
+          # bodyless POST answers 301 "Branch Not Match", which `curl -f` counts as success.
+          body=$(jq -nc \
+            --arg ref "$REF" --arg sha "$SHA" --arg title "${TITLE%%$'\n'*}" \
+            '{ref: $ref, after: $sha, commits: [], head_commit: {id: $sha, message: $title}}')
+          code=$(curl -sS -o response.txt -w '%{http_code}' -X POST "$WEBHOOK" \
+            -H 'Content-Type: application/json' \
+            -H 'X-GitHub-Event: push' \
+            --data-raw "$body")
+          echo "Dokploy responded HTTP $code: $(cat response.txt)"
+          [ "$code" = "200" ]
